@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/bench/">
+    <Project Path="bench/MapLab.Bench/MapLab.Bench.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/MapLab/MapLab.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MapLab.Tests/MapLab.Tests.csproj" />
+  </Folder>
+</Solution>
