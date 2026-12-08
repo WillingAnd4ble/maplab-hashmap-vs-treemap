@@ -13,7 +13,7 @@ public class LookupBenchmarks
 {
     private const int Probes = 1_000;
 
-    [Params(1,2,3,4)]
+    [Params(1,2,3,4, 8, 16, 32, 64, 128, 1024, 10000)]
     public int N;
 
     private LinearMap<int, int> _linear = null!;

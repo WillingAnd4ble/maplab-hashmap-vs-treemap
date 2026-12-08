@@ -1,18 +1,16 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace MapLab;
 
 /// <summary>
-/// Phase 1: the "dumb" map. Stores pairs side by side and finds a key by
-/// checking every entry one by one (linear search). This is the baseline
-/// that the hashmap and the tree have to beat.
+/// The baseline map: keys and values in two parallel lists. A key is found by checking
+/// every entry one by one (linear search), so lookup is O(n) but needs no hashing.
 /// </summary>
-/// <remarks>
 public sealed class LinearMap<TKey, TValue> where TKey : notnull
 {
     List<TKey> _key = new List<TKey>();
     List<TValue> _value = new List<TValue>();
     public int Count => _key.Count();
+
+    /// <summary>Adds a new key. Throws ArgumentException if the key already exists.</summary>
     public void Add(TKey key, TValue value)
     {
         if (TryGetValue(key, out _) == false)
@@ -22,7 +20,7 @@ public sealed class LinearMap<TKey, TValue> where TKey : notnull
         } else throw new ArgumentException($"Key {key} already exists");
     }
 
-    // Returns true and the value if the key exists, false otherwise.
+    /// <summary>Returns true and the value if the key exists, false otherwise.</summary>
     public bool TryGetValue(TKey key, out TValue value)
     {
         for (int i=0; i< _key.Count; i++)

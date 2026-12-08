@@ -1,105 +1,139 @@
+# Experiment results
+
+All runs: BenchmarkDotNet v0.15.8, .NET 10.0.13 (Release, RyuJIT x86-64-v3), Debian 13,
+AMD Ryzen 5 3500U (4 cores / 8 threads). Times are **per lookup**: each benchmark looks up
+1,000 random existing keys, and `Ratio` is relative to `Dictionary` (below 1.00 = faster than Dictionary).
+
+---
+
+## Experiment 1: Linear search vs `Dictionary`
+
+**Question:** For random lookups of existing `int` keys, from what N is `Dictionary` faster than a linear search?
+
+**Prediction:** crossover at about N = 2, because linear search is O(n) and `Dictionary` is O(1).
+
+**Setup:** [`LookupBenchmarks.cs`](bench/MapLab.Bench/LookupBenchmarks.cs). Keys 0..N-1 inserted in shuffled order.
+Linear search = [`LinearMap`](src/MapLab/LinearMap.cs).
+
+### Run 1: generic `.Equals` (boxing bug)
+
+| Method     | N     | Mean          | Ratio     | Allocated |
+|----------- |------:|--------------:|----------:|----------:|
+| Dictionary | 1     |      3.156 ns |      1.00 |         - |
+| Linear     | 1     |      9.003 ns |      2.85 |      24 B |
+| Dictionary | 4     |      3.124 ns |      1.00 |         - |
+| Linear     | 4     |     29.410 ns |      9.42 |      61 B |
+| Dictionary | 8     |      3.177 ns |      1.00 |         - |
+| Linear     | 8     |     45.790 ns |     14.42 |     109 B |
+| Dictionary | 16    |      3.163 ns |      1.00 |         - |
+| Linear     | 16    |     76.043 ns |     24.04 |     206 B |
+| Dictionary | 32    |      3.172 ns |      1.00 |         - |
+| Linear     | 32    |    142.140 ns |     44.84 |     401 B |
+| Dictionary | 64    |      3.166 ns |      1.00 |         - |
+| Linear     | 64    |    251.132 ns |     79.36 |     789 B |
+| Dictionary | 128   |      3.194 ns |      1.00 |         - |
+| Linear     | 128   |    498.461 ns |    156.30 |    1577 B |
+| Dictionary | 1024  |      3.152 ns |      1.00 |         - |
+| Linear     | 1024  |  3,636.073 ns |  1,154.04 |   12247 B |
+| Dictionary | 10000 |      3.490 ns |      1.00 |         - |
+| Linear     | 10000 | 37,491.064 ns | 10,745.73 |  120365 B |
+
+The results pinpoint a problem with `_key[i].Equals(key)`: the generic `.Equals(object)` boxes value-type keys
+into a heap object on every comparison (~24 B each), making allocations and therefore being slower.
+This run exposed the bug, so it was not yet a fair comparison of linear search vs hashing.
+
+### Run 2: fixed with `EqualityComparer<TKey>.Default`
+
+| Method     | N     | Mean         | Ratio    | Allocated |
+|----------- |------:|-------------:|---------:|----------:|
+| Dictionary | 1     |     3.143 ns |     1.00 |         - |
+| Linear     | 1     |     2.103 ns |     0.67 |         - |
+| Dictionary | 4     |     3.188 ns |     1.00 |         - |
+| Linear     | 4     |     4.606 ns |     1.45 |         - |
+| Dictionary | 8     |     3.211 ns |     1.00 |         - |
+| Linear     | 8     |     9.614 ns |     3.00 |         - |
+| Dictionary | 16    |     3.118 ns |     1.00 |         - |
+| Linear     | 16    |    15.483 ns |     4.97 |         - |
+| Dictionary | 32    |     3.162 ns |     1.00 |         - |
+| Linear     | 32    |    22.673 ns |     7.17 |         - |
+| Dictionary | 64    |     3.419 ns |     1.01 |         - |
+| Linear     | 64    |    36.338 ns |    10.68 |         - |
+| Dictionary | 128   |     3.225 ns |     1.00 |         - |
+| Linear     | 128   |    64.816 ns |    20.11 |         - |
+| Dictionary | 1024  |     3.909 ns |     1.02 |         - |
+| Linear     | 1024  |   335.487 ns |    87.27 |         - |
+| Dictionary | 10000 |     3.776 ns |     1.00 |         - |
+| Linear     | 10000 | 4,483.012 ns | 1,188.79 |         - |
+
+No allocations anymore, and removing boxing made linear search ~8× faster at N = 10,000.
+
+### Run 3: exact crossover
+
+| Method     | N | Mean     | Ratio |
+|----------- |--:|---------:|------:|
+| Dictionary | 1 | 3.112 ns |  1.00 |
+| Linear     | 1 | 2.097 ns |  0.67 |
+| Dictionary | 2 | 3.166 ns |  1.00 |
+| Linear     | 2 | 3.144 ns |  0.99 |
+| Dictionary | 3 | 3.195 ns |  1.00 |
+| Linear     | 3 | 3.777 ns |  1.18 |
+| Dictionary | 4 | 3.323 ns |  1.00 |
+| Linear     | 4 | 4.806 ns |  1.45 |
+
+### Explanation
+
+My prediction was right: for tiny N linear search is faster, and the crossover happens at N = 2 (run 3: 3.144 ns vs 3.166 ns).
+
+Because when looking up, the dictionary loses time on hashing the search key in order to find the bucket where the item
+is placed. That is a fee it pays on each lookup: if it looks up many times, it pays it for each search.
+
+But the fee does not grow with the size of the dataset, in my tests it is almost constant at 3.2 ns. Collisions would add
+extra key comparisons on top of that.
+
+Whereas for linear search there is no initial cost, but the time for lookup grows with the items placed in the structure:
+it compares the key of each element (about 1.8 ns per comparison) until it finds the specific one. So their difference
+is in sizes: dictionary is very good for consistency, but for maps with up to two elements linear search is faster.
+
+---
+
+## Experiment 2: My own hashmap, good hash vs terrible hash
+
+**Question:** What does the hash function do to lookup speed? What happens when every key lands in one bucket?
+
+**Setup:** [`HashBenchmarks.cs`](bench/MapLab.Bench/HashBenchmarks.cs). [`MyHashMap`](src/MapLab/MyHashMap.cs) is a
+hand-built hashmap with separate chaining that doubles its buckets when the load factor goes above 0.75.
+`MyHash_Good` uses the key's own hash, `MyHash_Terrible` uses `hash = 0` for every key.
+
+**Prediction:** MyHash_Terrible would be comparable to Linear but better, because the load factor would limit how bad it gets.
+
 ### Run 1
-// * Summary *
-BenchmarkDotNet v0.15.8, Linux Debian GNU/Linux 13 (trixie)
-.NET SDK 10.0.402
-  [Host]     : .NET 10.0.13 (10.0.13, 10.0.1326.50504), X64 RyuJIT x86-64-v3
-  DefaultJob : .NET 10.0.13 (10.0.13, 10.0.1326.50504), X64 RyuJIT x86-64-v3
 
+| Method          | N     | Mean         | Ratio    | Allocated |
+|---------------- |------:|-------------:|---------:|----------:|
+| Dictionary      | 8     |     3.374 ns |     1.00 |         - |
+| MyHash_Good     | 8     |     4.589 ns |     1.36 |         - |
+| MyHash_Terrible | 8     |    14.566 ns |     4.32 |         - |
+| Linear          | 8     |     9.118 ns |     2.71 |         - |
+| Dictionary      | 64    |     3.506 ns |     1.00 |         - |
+| MyHash_Good     | 64    |     4.607 ns |     1.32 |         - |
+| MyHash_Terrible | 64    |    41.369 ns |    11.82 |         - |
+| Linear          | 64    |    28.870 ns |     8.25 |         - |
+| Dictionary      | 1024  |     3.166 ns |     1.00 |         - |
+| MyHash_Good     | 1024  |     4.814 ns |     1.52 |         - |
+| MyHash_Terrible | 1024  |   346.389 ns |   109.48 |         - |
+| Linear          | 1024  |   314.000 ns |    99.24 |         - |
+| Dictionary      | 10000 |     3.449 ns |     1.00 |         - |
+| MyHash_Good     | 10000 |     6.922 ns |     2.01 |         - |
+| MyHash_Terrible | 10000 | 3,167.917 ns |   918.57 |         - |
+| Linear          | 10000 | 4,155.782 ns | 1,205.01 |         - |
 
-| Method     | N     | Mean          | Error       | StdDev        | Median        | Ratio     | RatioSD | Gen0    | Allocated | Alloc Ratio |
-|----------- |------ |--------------:|------------:|--------------:|--------------:|----------:|--------:|--------:|----------:|------------:|
-| Dictionary | 1     |      3.156 ns |   0.0626 ns |     0.0696 ns |      3.147 ns |      1.00 |    0.03 |       - |         - |          NA |
-| Linear     | 1     |      9.003 ns |   0.1738 ns |     0.3777 ns |      8.867 ns |      2.85 |    0.13 |  0.0115 |      24 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 4     |      3.124 ns |   0.0515 ns |     0.0457 ns |      3.131 ns |      1.00 |    0.02 |       - |         - |          NA |
-| Linear     | 4     |     29.410 ns |   0.5859 ns |     1.6137 ns |     28.938 ns |      9.42 |    0.53 |  0.0290 |      61 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 8     |      3.177 ns |   0.0523 ns |     0.0464 ns |      3.192 ns |      1.00 |    0.02 |       - |         - |          NA |
-| Linear     | 8     |     45.790 ns |   0.8877 ns |     0.9867 ns |     45.964 ns |     14.42 |    0.37 |  0.0520 |     109 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 16    |      3.163 ns |   0.0454 ns |     0.0354 ns |      3.172 ns |      1.00 |    0.02 |       - |         - |          NA |
-| Linear     | 16    |     76.043 ns |   1.5119 ns |     2.6079 ns |     75.409 ns |     24.04 |    0.85 |  0.0983 |     206 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 32    |      3.172 ns |   0.0621 ns |     0.0785 ns |      3.160 ns |      1.00 |    0.03 |       - |         - |          NA |
-| Linear     | 32    |    142.140 ns |   2.8380 ns |     6.2294 ns |    141.306 ns |     44.84 |    2.22 |  0.1917 |     401 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 64    |      3.166 ns |   0.0618 ns |     0.0607 ns |      3.165 ns |      1.00 |    0.03 |       - |         - |          NA |
-| Linear     | 64    |    251.132 ns |   5.0767 ns |    14.8890 ns |    246.591 ns |     79.36 |    4.91 |  0.3770 |     789 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 128   |      3.194 ns |   0.0601 ns |     0.1201 ns |      3.155 ns |      1.00 |    0.05 |       - |         - |          NA |
-| Linear     | 128   |    498.461 ns |   9.9305 ns |    19.3687 ns |    498.790 ns |    156.30 |    8.24 |  0.7539 |    1577 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 1024  |      3.152 ns |   0.0627 ns |     0.0616 ns |      3.154 ns |      1.00 |    0.03 |       - |         - |          NA |
-| Linear     | 1024  |  3,636.073 ns |  72.5890 ns |   162.3558 ns |  3,587.564 ns |  1,154.04 |   55.56 |  5.8555 |   12247 B |          NA |
-|            |       |               |             |               |               |           |         |         |           |             |
-| Dictionary | 10000 |      3.490 ns |   0.0629 ns |     0.0646 ns |      3.487 ns |      1.00 |    0.03 |       - |         - |          NA |
-| Linear     | 10000 | 37,491.064 ns | 747.9622 ns | 1,957.2868 ns | 36,964.278 ns | 10,745.73 |  589.67 | 57.5385 |  120365 B |          NA |
+### Explanation
+My prediction was wrong. I expected the load factor to limit the terrible hash, but MyHash_Terrible grew from ~14 ns at N = 8 to ~3168 ns at N = 10 000, so it is O(N).
 
-```
-The results pinpoint problem with _key[i].Equals(key) showing that .Equals(obj) boxes value-type keys into a heap object during each run making allocationas, thus being slower. The test was unsuccessful.
+Resizing did not help because with terrible hash = 0 every key goes to bucket 0, since 0 % 16 = 0, 0 % 32 = 0 .... The map doubles its buckets, but all the new buckets stay empty. So the hashmap turned into a linear search.
 
-### RUN 2 
-BenchmarkDotNet v0.15.8, Linux Debian GNU/Linux 13 (trixie)
-AMD Ryzen 5 3500U with Radeon Vega Mobile Gfx 1.24GHz, 1 CPU, 8 logical and 4 physical cores
-.NET SDK 10.0.402
-  [Host]     : .NET 10.0.13 (10.0.13, 10.0.1326.50504), X64 RyuJIT x86-64-v3
-  DefaultJob : .NET 10.0.13 (10.0.13, 10.0.1326.50504), X64 RyuJIT x86-64-v3
+At small N, MyHash_Terrible was even slower than Linear (~14 vs ~9 ns at N = 8), because it does the same scan as linear search but also pays for calling the hash function and jumping to the bucket on every lookup.
 
+With a good hash, MyHashMap stayed almost flat (~4.5 to ~7 ns) so it is O(1), only about 1.3–2× slower than Dictionary. The lesson: a hashmap is only O(1) if the hash function spreads the keys across many buckets without overwhelming number of collisions.
 
-| Method     | N     | Mean         | Error      | StdDev      | Median       | Ratio    | RatioSD | Allocated | Alloc Ratio |
-|----------- |------ |-------------:|-----------:|------------:|-------------:|---------:|--------:|----------:|------------:|
-| Dictionary | 1     |     3.143 ns |  0.0550 ns |   0.0633 ns |     3.137 ns |     1.00 |    0.03 |         - |          NA |
-| Linear     | 1     |     2.103 ns |  0.0419 ns |   0.0699 ns |     2.089 ns |     0.67 |    0.03 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 4     |     3.188 ns |  0.0627 ns |   0.0816 ns |     3.193 ns |     1.00 |    0.04 |         - |          NA |
-| Linear     | 4     |     4.606 ns |  0.0919 ns |   0.1403 ns |     4.543 ns |     1.45 |    0.06 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 8     |     3.211 ns |  0.0551 ns |   0.0612 ns |     3.212 ns |     1.00 |    0.03 |         - |          NA |
-| Linear     | 8     |     9.614 ns |  0.1872 ns |   0.2081 ns |     9.565 ns |     3.00 |    0.08 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 16    |     3.118 ns |  0.0609 ns |   0.0702 ns |     3.091 ns |     1.00 |    0.03 |         - |          NA |
-| Linear     | 16    |    15.483 ns |  0.3027 ns |   0.4530 ns |    15.449 ns |     4.97 |    0.18 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 32    |     3.162 ns |  0.0612 ns |   0.0729 ns |     3.145 ns |     1.00 |    0.03 |         - |          NA |
-| Linear     | 32    |    22.673 ns |  0.4084 ns |   0.5987 ns |    22.578 ns |     7.17 |    0.25 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 64    |     3.419 ns |  0.0891 ns |   0.2543 ns |     3.336 ns |     1.01 |    0.10 |         - |          NA |
-| Linear     | 64    |    36.338 ns |  0.7211 ns |   0.9377 ns |    36.275 ns |    10.68 |    0.79 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 128   |     3.225 ns |  0.0637 ns |   0.0709 ns |     3.194 ns |     1.00 |    0.03 |         - |          NA |
-| Linear     | 128   |    64.816 ns |  1.2732 ns |   1.6102 ns |    64.126 ns |    20.11 |    0.65 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 1024  |     3.909 ns |  0.1829 ns |   0.5277 ns |     3.888 ns |     1.02 |    0.19 |         - |          NA |
-| Linear     | 1024  |   335.487 ns |  6.6349 ns |  11.0854 ns |   333.102 ns |    87.27 |   11.34 |         - |          NA |
-|            |       |              |            |             |              |          |         |           |             |
-| Dictionary | 10000 |     3.776 ns |  0.0751 ns |   0.1465 ns |     3.720 ns |     1.00 |    0.05 |         - |          NA |
-| Linear     | 10000 | 4,483.012 ns | 88.2648 ns | 161.3971 ns | 4,437.408 ns | 1,188.79 |   61.39 |         - |          NA |
-
-``` 
-My answer was quiet right for tiny N linear is faster but around 2-4 happens the crossover
-
-
-
-`````
-### Run 3 Exact crossover
-
-BenchmarkDotNet v0.15.8, Linux Debian GNU/Linux 13 (trixie)
-AMD Ryzen 5 3500U with Radeon Vega Mobile Gfx 1.21GHz, 1 CPU, 8 logical and 4 physical cores
-.NET SDK 10.0.402
-  [Host]     : .NET 10.0.13 (10.0.13, 10.0.1326.50504), X64 RyuJIT x86-64-v3
-  DefaultJob : .NET 10.0.13 (10.0.13, 10.0.1326.50504), X64 RyuJIT x86-64-v3
-
-
-| Method     | N | Mean     | Error     | StdDev    | Ratio | RatioSD | Allocated | Alloc Ratio |
-|----------- |-- |---------:|----------:|----------:|------:|--------:|----------:|------------:|
-| Dictionary | 1 | 3.112 ns | 0.0416 ns | 0.0389 ns |  1.00 |    0.02 |         - |          NA |
-| Linear     | 1 | 2.097 ns | 0.0413 ns | 0.0492 ns |  0.67 |    0.02 |         - |          NA |
-|            |   |          |           |           |       |         |           |             |
-| Dictionary | 2 | 3.166 ns | 0.0630 ns | 0.0750 ns |  1.00 |    0.03 |         - |          NA |
-| Linear     | 2 | 3.144 ns | 0.0624 ns | 0.0583 ns |  0.99 |    0.03 |         - |          NA |
-|            |   |          |           |           |       |         |           |             |
-| Dictionary | 3 | 3.195 ns | 0.0636 ns | 0.0757 ns |  1.00 |    0.03 |         - |          NA |
-| Linear     | 3 | 3.777 ns | 0.0746 ns | 0.0888 ns |  1.18 |    0.04 |         - |          NA |
-|            |   |          |           |           |       |         |           |             |
-| Dictionary | 4 | 3.323 ns | 0.0663 ns | 0.1308 ns |  1.00 |    0.05 |         - |          NA |
-| Linear     | 4 | 4.806 ns | 0.0961 ns | 0.1347 ns |  1.45 |    0.07 |         - |          NA |
+One open question: at N = 10 000 the terrible scenario was faster than Linear (3168 vs 4156 ns). My guess is that it is related to MyHashMap reading a local variable in its loop, whilst LinearMap re-reads the field _key on every step, but I haven't verified it. 
